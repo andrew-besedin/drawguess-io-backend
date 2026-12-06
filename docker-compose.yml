@@ -1,0 +1,40 @@
+services:
+    drawguess_backend:
+        build: .
+        container_name: drawguess_backend
+        restart: unless-stopped
+
+        depends_on:
+            - drawguess_postgres
+
+        env_file:
+            - .env
+
+        environment:
+            PGHOST: drawguess_postgres
+            PORT: 3000
+
+        ports:
+            - '127.0.0.1:${PORT:-3001}:3000'
+
+        logging:
+            driver: json-file
+            options:
+                max-size: '50m'
+                max-file: '5'
+
+    drawguess_postgres:
+        image: postgres:17-alpine
+        container_name: drawguess_postgres
+        restart: unless-stopped
+
+        environment:
+            POSTGRES_USER: ${PGUSER}
+            POSTGRES_PASSWORD: ${PGPASSWORD}
+            POSTGRES_DB: ${PGDATABASE}
+
+        volumes:
+            - drawguess_postgres_data:/var/lib/postgresql/data
+
+volumes:
+    drawguess_postgres_data:

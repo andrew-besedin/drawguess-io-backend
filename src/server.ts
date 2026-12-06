@@ -7,6 +7,7 @@ import { initDB } from '@/database/init-db';
 import { sequelize } from '@/database/sequelize';
 import { logger } from '@/utils/logger';
 import { socketIOServer } from '@/websockets/main';
+import { authRouter } from '@/routes/auth.router';
 
 if (config.NODE_ENV !== 'production') {
     logger.warn('----------------------NON-PRODUCTION MODE----------------');
@@ -24,13 +25,15 @@ socketIOServer.attach(server);
 (async () => {
     await initDB();
     await sequelize.authenticate();
+    await sequelize.sync();
 
     app.set('trust proxy', config.TRUST_PROXY_DEPTH);
     app.use(middleware.requestMiddleware);
 
     const apiServer = Router();
+    apiServer.use('/auth', authRouter);
 
-    app.use('/api', apiServer);
+    app.use('/api/v1', apiServer);
 
     app.use(middleware.resultGlobalErrorHandler);
 

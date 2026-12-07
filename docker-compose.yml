@@ -60,13 +60,16 @@ services:
             - drawguess_postgres_data:/var/lib/postgresql/data
 
     drawguess_rabbitmq:
-        image: rabbitmq:4-alpine
+        image: rabbitmq:4-management-alpine
         container_name: drawguess_rabbitmq
         restart: unless-stopped
 
         environment:
             RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
             RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+
+        ports:
+            - '127.0.0.1:${RABBITMQ_MANAGEMENT_PORT:-15672}:15672'
 
         volumes:
             - drawguess_rabbitmq_data:/var/lib/rabbitmq

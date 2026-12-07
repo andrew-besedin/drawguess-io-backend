@@ -1,11 +1,11 @@
 import pino from 'pino';
 
-import { config } from '@/config';
+import { sharedConfig } from '@/config/shared';
 
 export const logger = pino({
-    level: config.LOG_LEVEL ?? (config.NODE_ENV === 'production' ? 'info' : 'trace'),
+    level: sharedConfig.LOG_LEVEL ?? (sharedConfig.NODE_ENV === 'production' ? 'info' : 'trace'),
     transport:
-        config.NODE_ENV === 'production'
+        sharedConfig.NODE_ENV === 'production'
             ? undefined
             : {
                   target: 'pino-pretty',

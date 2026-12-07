@@ -10,6 +10,8 @@
     "scripts": {
         "dev": "cross-env NODE_ENV=development nodemon --exec tsx ./src/server.ts",
         "start": "cross-env NODE_ENV=production tsx ./src/server.ts",
+        "dev:mailer-worker": "cross-env NODE_ENV=development DOTENV_CONFIG_PATH=environment/files/.mailer-worker.env nodemon --exec tsx ./src/workers/mailer.worker.ts",
+        "start:mailer-worker": "cross-env NODE_ENV=production DOTENV_CONFIG_PATH=environment/files/.mailer-worker.env tsx ./src/workers/mailer.worker.ts",
         "type-check": "tsc --noEmit --incremental false",
         "prepare": "husky",
         "format": "prettier --write .",
@@ -17,6 +19,8 @@
         "lint": "eslint . --ext .js,.ts,.tsx,.jsx,.cjs,.mjs --fix"
     },
     "dependencies": {
+        "amqp-connection-manager": "^5.0.1",
+        "amqplib": "^2.4.3",
         "bcryptjs": "^3.0.3",
         "cookie-parser": "^1.4.7",
         "cross-env": "^10.1.0",

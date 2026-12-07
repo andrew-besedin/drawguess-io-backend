@@ -6,16 +6,39 @@ services:
 
         depends_on:
             - drawguess_postgres
+            - drawguess_rabbitmq
 
         env_file:
             - .env
 
         environment:
             PGHOST: drawguess_postgres
+            RABBITMQ_HOST: drawguess_rabbitmq
             PORT: 3000
 
         ports:
             - '127.0.0.1:${PORT:-3001}:3000'
+
+        logging:
+            driver: json-file
+            options:
+                max-size: '50m'
+                max-file: '5'
+
+    drawguess_mailer_worker:
+        build: .
+        container_name: drawguess_mailer_worker
+        restart: unless-stopped
+        command: ['npm', 'run', 'start:mailer-worker']
+
+        depends_on:
+            - drawguess_rabbitmq
+
+        env_file:
+            - environment/files/.mailer-worker.env
+
+        environment:
+            RABBITMQ_HOST: drawguess_rabbitmq
 
         logging:
             driver: json-file
@@ -36,5 +59,18 @@ services:
         volumes:
             - drawguess_postgres_data:/var/lib/postgresql/data
 
+    drawguess_rabbitmq:
+        image: rabbitmq:4-alpine
+        container_name: drawguess_rabbitmq
+        restart: unless-stopped
+
+        environment:
+            RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER}
+            RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+
+        volumes:
+            - drawguess_rabbitmq_data:/var/lib/rabbitmq
+
 volumes:
     drawguess_postgres_data:
+    drawguess_rabbitmq_data:

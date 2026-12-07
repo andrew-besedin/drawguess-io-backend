@@ -1,18 +1,18 @@
 import nodemailer, { Transporter } from 'nodemailer';
 
-import { config } from '@/config';
+import { mailerWorkerConfig } from '@/config/mailer-worker';
 
 class MailerHelper {
     private transporter: Transporter = nodemailer.createTransport({
-        host: config.SMTP_HOST,
-        port: config.SMTP_PORT,
-        secure: config.SMTP_SECURE,
+        host: mailerWorkerConfig.SMTP_HOST,
+        port: mailerWorkerConfig.SMTP_PORT,
+        secure: mailerWorkerConfig.SMTP_SECURE,
         auth:
-            config.SMTP_USER === undefined
+            mailerWorkerConfig.SMTP_USER === undefined
                 ? undefined
                 : {
-                      user: config.SMTP_USER,
-                      pass: config.SMTP_PASSWORD,
+                      user: mailerWorkerConfig.SMTP_USER,
+                      pass: mailerWorkerConfig.SMTP_PASSWORD,
                   },
     });
 
@@ -26,7 +26,7 @@ class MailerHelper {
         text: string;
     }): Promise<void> => {
         await this.transporter.sendMail({
-            from: config.EMAIL_FROM,
+            from: mailerWorkerConfig.EMAIL_FROM,
             to,
             subject,
             text,

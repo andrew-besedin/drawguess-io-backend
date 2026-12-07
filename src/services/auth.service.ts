@@ -7,7 +7,7 @@ import { userRepository } from '@/database/repositories/user.repository';
 import { emailTokenRepository } from '@/database/repositories/email-token.repository';
 import { passwordHelper } from '@/helpers/password.helper';
 import { secureTokenHelper } from '@/helpers/secure-token.helper';
-import { mailerHelper } from '@/helpers/mailer.helper';
+import { mailQueueHelper } from '@/helpers/mail-queue.helper';
 import { User } from '@/entities/user.entity';
 import { EmailTokenPurpose } from '@/entities/email-token.entity';
 import { Services } from '@/services/types';
@@ -45,15 +45,15 @@ class AuthService {
         return url.toString();
     };
 
-    private sendEmailInBackground = ({
-        sendPromise,
+    private enqueueEmailInBackground = ({
+        enqueuePromise,
         context,
     }: {
-        sendPromise: Promise<void>;
+        enqueuePromise: Promise<void>;
         context: string;
     }): void => {
-        sendPromise.catch((error: unknown) => {
-            logger.error(`${context} -> Failed to send email:`);
+        enqueuePromise.catch((error: unknown) => {
+            logger.error(`${context} -> Failed to enqueue email:`);
             logger.error(error);
         });
     };
@@ -216,8 +216,8 @@ class AuthService {
 
         const { user, verificationToken } = registrationResult;
 
-        this.sendEmailInBackground({
-            sendPromise: mailerHelper.sendEmailVerification({
+        this.enqueueEmailInBackground({
+            enqueuePromise: mailQueueHelper.enqueueEmailVerification({
                 to: user.email,
                 displayName: user.displayName,
                 link: this.buildFrontendLink({

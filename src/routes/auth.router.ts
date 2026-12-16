@@ -27,3 +27,5 @@ authRouter.post(
     middleware.expressValidator(loginBodyDTOValidator),
     authController.login.bind(authController),
 );
+
+authRouter.get('/me', middleware.authGuard, authController.getMe.bind(authController));

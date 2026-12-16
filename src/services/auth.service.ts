@@ -439,6 +439,22 @@ class AuthService {
             },
         };
     };
+
+    getMe = async ({ userId }: Services.Params.GetMeDTO): Promise<Services.Responses.GetMeDTO> => {
+        const user = await this.userRepository.findOne({ where: { id: userId } });
+
+        if (user === null) {
+            return {
+                success: false,
+                data: Services.Responses.GetMeErrorCode.USER_NOT_FOUND,
+            };
+        }
+
+        return {
+            success: true,
+            data: this.mapUserData(user),
+        };
+    };
 }
 
 export const authService = new AuthService();

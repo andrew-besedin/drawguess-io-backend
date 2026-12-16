@@ -8,6 +8,11 @@ import {
     SharedErrorResponse,
     SharedErrorCode,
 } from '@/controllers/types/dto/responses/shared/shared.response';
+import { ACCESS_TOKEN_COOKIE_NAME } from '@/constants';
+import { authTokenHelper } from '@/helpers/auth-token.helper';
+import { Helpers } from '@/helpers/types';
+import { AuthenticatedLocals } from '@/types/authenticated-locals';
+import { assertNever } from '@/utils/assert-never';
 import { logger } from '@/utils/logger';
 
 class Middleware {
@@ -47,6 +52,51 @@ class Middleware {
         this.jsonParserMiddleware,
         this.cookieParserMiddleware,
     ];
+
+    private sendUnauthorized = (res: Response<SharedErrorResponse>): void => {
+        res.status(401).send({
+            success: false,
+            error: {
+                code: SharedErrorCode.UNAUTHORIZED,
+            },
+        });
+    };
+
+    authGuard: RequestHandler<unknown, SharedErrorResponse, unknown, unknown, AuthenticatedLocals> =
+        (req, res, next): void => {
+            const accessToken: unknown = req.cookies[ACCESS_TOKEN_COOKIE_NAME];
+
+            if (typeof accessToken !== 'string' || accessToken.length === 0) {
+                this.sendUnauthorized(res);
+                return;
+            }
+
+            const verifyTokenResult = authTokenHelper.verifyToken({ token: accessToken });
+
+            if (!verifyTokenResult.success) {
+                const errorCode = verifyTokenResult.data;
+
+                if (
+                    errorCode === Helpers.Responses.VerifyTokenErrorCode.INVALID_SIGNATURE ||
+                    errorCode === Helpers.Responses.VerifyTokenErrorCode.INVALID_PAYLOAD
+                ) {
+                    this.sendUnauthorized(res);
+                    return;
+                }
+
+                assertNever(errorCode);
+                return;
+            }
+
+            const tokenPayload = verifyTokenResult.data;
+
+            res.locals.user = {
+                id: tokenPayload.id,
+                displayName: tokenPayload.displayName,
+            };
+
+            next();
+        };
 
     expressValidator = (validators: ValidationChain[]) => {
         return [

@@ -11,6 +11,7 @@ import { Services } from '@/services/types';
 import { assertNever } from '@/utils/assert-never';
 import { Controllers } from '@/controllers/types';
 import { SharedErrorCode } from '@/controllers/types/dto/responses/shared/shared.response';
+import { AuthenticatedLocals } from '@/types/authenticated-locals';
 
 class AuthController {
     private setSessionCookies = (
@@ -178,6 +179,42 @@ class AuthController {
         const { user, session } = loginResult.data;
 
         this.setSessionCookies(res, session);
+
+        res.status(200).send({
+            success: true,
+            result: {
+                id: user.id,
+                email: user.email,
+                displayName: user.displayName,
+            },
+        });
+    };
+
+    getMe: RequestHandler<
+        unknown,
+        Controllers.Responses.GetMeResponse,
+        unknown,
+        unknown,
+        AuthenticatedLocals
+    > = async (_req, res) => {
+        const getMeResult = await authService.getMe({ userId: res.locals.user.id });
+
+        if (!getMeResult.success) {
+            const errorCode = getMeResult.data;
+
+            if (errorCode === Services.Responses.GetMeErrorCode.USER_NOT_FOUND) {
+                res.status(401).send({
+                    success: false,
+                    error: { code: SharedErrorCode.UNAUTHORIZED },
+                });
+                return;
+            }
+
+            assertNever(errorCode);
+            return;
+        }
+
+        const user = getMeResult.data;
 
         res.status(200).send({
             success: true,

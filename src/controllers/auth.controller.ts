@@ -1,11 +1,42 @@
-import { RequestHandler } from 'express';
+import { RequestHandler, Response } from 'express';
 
+import { config } from '@/config';
+import {
+    ACCESS_TOKEN_COOKIE_NAME,
+    REFRESH_TOKEN_COOKIE_NAME,
+    REFRESH_TOKEN_COOKIE_PATH,
+} from '@/constants';
 import { authService } from '@/services/auth.service';
 import { Services } from '@/services/types';
 import { assertNever } from '@/utils/assert-never';
 import { Controllers } from '@/controllers/types';
+import { SharedErrorCode } from '@/controllers/types/dto/responses/shared/shared.response';
 
 class AuthController {
+    private setSessionCookies = (
+        res: Response,
+        session: Services.Responses.AuthSessionData,
+    ): void => {
+        const now = Date.now();
+        const secure = config.NODE_ENV === 'production';
+
+        res.cookie(ACCESS_TOKEN_COOKIE_NAME, session.accessToken, {
+            httpOnly: true,
+            secure,
+            sameSite: 'lax',
+            path: '/',
+            maxAge: session.accessTokenExpiresAt.getTime() - now,
+        });
+
+        res.cookie(REFRESH_TOKEN_COOKIE_NAME, session.refreshToken, {
+            httpOnly: true,
+            secure,
+            sameSite: 'lax',
+            path: REFRESH_TOKEN_COOKIE_PATH,
+            maxAge: session.refreshTokenExpiresAt.getTime() - now,
+        });
+    };
+
     register: RequestHandler<
         unknown,
         Controllers.Responses.RegisterResponse,
@@ -101,6 +132,60 @@ class AuthController {
         res.status(200).send({
             success: true,
             result: null,
+        });
+    };
+
+    login: RequestHandler<
+        unknown,
+        Controllers.Responses.LoginResponse,
+        Controllers.Params.LoginBodyDTO
+    > = async (req, res) => {
+        const { email, password } = req.body;
+
+        const loginResult = await authService.login({ email, password });
+
+        if (!loginResult.success) {
+            const errorCode = loginResult.data;
+
+            if (errorCode === Services.Responses.LoginErrorCode.TOO_MANY_ATTEMPTS) {
+                res.status(429).send({
+                    success: false,
+                    error: { code: SharedErrorCode.TOO_MANY_REQUESTS },
+                });
+                return;
+            }
+
+            if (errorCode === Services.Responses.LoginErrorCode.INVALID_CREDENTIALS) {
+                res.status(401).send({
+                    success: false,
+                    error: { code: Controllers.Responses.LoginErrorCode.INVALID_CREDENTIALS },
+                });
+                return;
+            }
+
+            if (errorCode === Services.Responses.LoginErrorCode.EMAIL_NOT_VERIFIED) {
+                res.status(403).send({
+                    success: false,
+                    error: { code: Controllers.Responses.LoginErrorCode.EMAIL_NOT_VERIFIED },
+                });
+                return;
+            }
+
+            assertNever(errorCode);
+            return;
+        }
+
+        const { user, session } = loginResult.data;
+
+        this.setSessionCookies(res, session);
+
+        res.status(200).send({
+            success: true,
+            result: {
+                id: user.id,
+                email: user.email,
+                displayName: user.displayName,
+            },
         });
     };
 }

@@ -1,10 +1,13 @@
 import { UniqueConstraintError } from 'sequelize';
+import { RateLimiterMemory } from 'rate-limiter-flexible';
 import { z } from 'zod';
 
 import { config } from '@/config';
 import { sequelize } from '@/database/sequelize';
 import { userRepository } from '@/database/repositories/user.repository';
 import { emailTokenRepository } from '@/database/repositories/email-token.repository';
+import { refreshTokenRepository } from '@/database/repositories/refresh-token.repository';
+import { authTokenHelper } from '@/helpers/auth-token.helper';
 import { passwordHelper } from '@/helpers/password.helper';
 import { secureTokenHelper } from '@/helpers/secure-token.helper';
 import { mailQueueHelper } from '@/helpers/mail-queue.helper';
@@ -16,14 +19,26 @@ import {
     UserUniqueConstraint,
 } from '@/services/types/interfaces/repositories/user.repository';
 import { IEmailTokenRepository } from '@/services/types/interfaces/repositories/email-token.repository';
+import { IRefreshTokenRepository } from '@/services/types/interfaces/repositories/refresh-token.repository';
 import { RepositoryQueryMethodOptions } from '@/services/types/interfaces/repositories/shared/types';
+import { generateId } from '@/utils/generate-id';
 import { logger } from '@/utils/logger';
 
 class AuthService {
     private readonly EMAIL_VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+    private readonly REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+    private readonly LOGIN_MAX_FAILED_ATTEMPTS = 5;
+    private readonly LOGIN_FAILED_ATTEMPTS_WINDOW_SECONDS = 15 * 60;
 
     private readonly userRepository: IUserRepository = userRepository;
     private readonly emailTokenRepository: IEmailTokenRepository = emailTokenRepository;
+    private readonly refreshTokenRepository: IRefreshTokenRepository = refreshTokenRepository;
+
+    private readonly loginFailedAttemptsLimiter = new RateLimiterMemory({
+        points: this.LOGIN_MAX_FAILED_ATTEMPTS,
+        duration: this.LOGIN_FAILED_ATTEMPTS_WINDOW_SECONDS,
+    });
 
     private mapUserData = (user: User): Services.Responses.AuthUserData => ({
         id: user.id,
@@ -95,6 +110,36 @@ class AuthService {
         );
 
         return token;
+    };
+
+    private createSession = async (
+        { user, familyId, now }: { user: User; familyId: string; now: Date },
+        { transaction }: RepositoryQueryMethodOptions = {},
+    ): Promise<Services.Responses.AuthSessionData> => {
+        const refreshToken = secureTokenHelper.generateToken();
+        const refreshTokenExpiresAt = new Date(now.getTime() + this.REFRESH_TOKEN_TTL_MS);
+
+        await this.refreshTokenRepository.create(
+            {
+                user_id: user.id,
+                token_hash: secureTokenHelper.hashToken({ token: refreshToken }),
+                family_id: familyId,
+                expires_at: refreshTokenExpiresAt,
+            },
+            { transaction },
+        );
+
+        const { token: accessToken, expiresAt: accessTokenExpiresAt } = authTokenHelper.issueToken({
+            id: user.id,
+            displayName: user.displayName,
+        });
+
+        return {
+            accessToken,
+            accessTokenExpiresAt,
+            refreshToken,
+            refreshTokenExpiresAt,
+        };
     };
 
     private validateRegisterParams = (
@@ -306,6 +351,93 @@ class AuthService {
                 };
             },
         );
+    };
+
+    private validateLoginParams = (
+        params: Services.Params.LoginDTO,
+    ): { success: true; data: Services.Params.LoginDTO } | Services.Responses.LoginErrorDTO => {
+        const loginParamsSchema = z.object({
+            email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+            password: z
+                .string()
+                .min(1)
+                .refine((password) => Buffer.byteLength(password, 'utf8') <= 72),
+        });
+
+        const paramsParseResult = loginParamsSchema.safeParse(params);
+
+        if (!paramsParseResult.success) {
+            return {
+                success: false,
+                data: Services.Responses.LoginErrorCode.INVALID_CREDENTIALS,
+            };
+        }
+
+        return {
+            success: true,
+            data: paramsParseResult.data,
+        };
+    };
+
+    login = async (params: Services.Params.LoginDTO): Promise<Services.Responses.LoginDTO> => {
+        const validateParamsResult = this.validateLoginParams(params);
+
+        if (!validateParamsResult.success) {
+            return validateParamsResult;
+        }
+
+        const { email, password } = validateParamsResult.data;
+
+        const failedAttempts = await this.loginFailedAttemptsLimiter.get(email);
+
+        if (
+            failedAttempts !== null &&
+            failedAttempts.consumedPoints >= this.LOGIN_MAX_FAILED_ATTEMPTS
+        ) {
+            return {
+                success: false,
+                data: Services.Responses.LoginErrorCode.TOO_MANY_ATTEMPTS,
+            };
+        }
+
+        const user = await this.userRepository.findOne({ where: { email } });
+
+        const isPasswordValid = await passwordHelper.verifyPassword({
+            password,
+            passwordHash: user?.passwordHash ?? null,
+        });
+
+        if (user === null || !isPasswordValid) {
+            await this.loginFailedAttemptsLimiter.penalty(email);
+
+            return {
+                success: false,
+                data: Services.Responses.LoginErrorCode.INVALID_CREDENTIALS,
+            };
+        }
+
+        if (!user.isEmailVerified) {
+            return {
+                success: false,
+                data: Services.Responses.LoginErrorCode.EMAIL_NOT_VERIFIED,
+            };
+        }
+
+        await this.loginFailedAttemptsLimiter.delete(email);
+
+        const session = await this.createSession({
+            user,
+            familyId: generateId(),
+            now: new Date(),
+        });
+
+        return {
+            success: true,
+            data: {
+                user: this.mapUserData(user),
+                session,
+            },
+        };
     };
 }
 

@@ -2,6 +2,7 @@ import express from 'express';
 
 import { middleware } from '@/middleware';
 import {
+    loginBodyDTOValidator,
     registerBodyDTOValidator,
     verifyEmailBodyDTOValidator,
 } from '@/controllers/types/dto/params';
@@ -19,4 +20,10 @@ authRouter.post(
     '/verify-email',
     middleware.expressValidator(verifyEmailBodyDTOValidator),
     authController.verifyEmail.bind(authController),
+);
+
+authRouter.post(
+    '/login',
+    middleware.expressValidator(loginBodyDTOValidator),
+    authController.login.bind(authController),
 );

@@ -70,7 +70,6 @@ const handleMessage = async (rawMessage: ConsumeMessage): Promise<void> => {
 
         try {
             await sendMail(message);
-            logger.info(`handleMessage -> ${message.type} email sent`);
         } catch (error) {
             logger.error(`handleMessage -> Failed to send ${message.type} email, dropping it:`);
             logger.error(error);

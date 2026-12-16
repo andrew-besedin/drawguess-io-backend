@@ -233,6 +233,80 @@ class AuthService {
             data: this.mapUserData(user),
         };
     };
+
+    private validateVerifyEmailParams = (
+        params: Services.Params.VerifyEmailDTO,
+    ):
+        | { success: true; data: Services.Params.VerifyEmailDTO }
+        | Services.Responses.VerifyEmailErrorDTO => {
+        const tokenSchema = z
+            .string()
+            .length(43)
+            .regex(/^[A-Za-z0-9_-]+$/);
+
+        const tokenParseResult = tokenSchema.safeParse(params.token);
+
+        if (!tokenParseResult.success) {
+            return {
+                success: false,
+                data: Services.Responses.VerifyEmailErrorCode.INVALID_TOKEN,
+            };
+        }
+
+        return {
+            success: true,
+            data: {
+                token: tokenParseResult.data,
+            },
+        };
+    };
+
+    verifyEmail = async (
+        params: Services.Params.VerifyEmailDTO,
+    ): Promise<Services.Responses.VerifyEmailDTO> => {
+        const validateParamsResult = this.validateVerifyEmailParams(params);
+
+        if (!validateParamsResult.success) {
+            return validateParamsResult;
+        }
+
+        const { token } = validateParamsResult.data;
+
+        const tokenHash = secureTokenHelper.hashToken({ token });
+        const now = new Date();
+
+        return sequelize.transaction(
+            async (transaction): Promise<Services.Responses.VerifyEmailDTO> => {
+                const emailToken = await this.emailTokenRepository.findOne({
+                    where: { token_hash: tokenHash, purpose: EmailTokenPurpose.VERIFY_EMAIL },
+                    transaction,
+                    lock: transaction.LOCK.UPDATE,
+                });
+
+                if (emailToken === null || !emailToken.isUsable({ now })) {
+                    return {
+                        success: false,
+                        data: Services.Responses.VerifyEmailErrorCode.INVALID_TOKEN,
+                    };
+                }
+
+                await this.emailTokenRepository.update(
+                    { used_at: now },
+                    { where: { id: emailToken.id }, transaction },
+                );
+
+                await this.userRepository.update(
+                    { email_verified_at: now },
+                    { where: { id: emailToken.userId, email_verified_at: null }, transaction },
+                );
+
+                return {
+                    success: true,
+                    data: null,
+                };
+            },
+        );
+    };
 }
 
 export const authService = new AuthService();

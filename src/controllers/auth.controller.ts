@@ -73,6 +73,36 @@ class AuthController {
             },
         });
     };
+
+    verifyEmail: RequestHandler<
+        unknown,
+        Controllers.Responses.VerifyEmailResponse,
+        Controllers.Params.VerifyEmailBodyDTO
+    > = async (req, res) => {
+        const { token } = req.body;
+
+        const verifyEmailResult = await authService.verifyEmail({ token });
+
+        if (!verifyEmailResult.success) {
+            const errorCode = verifyEmailResult.data;
+
+            if (errorCode === Services.Responses.VerifyEmailErrorCode.INVALID_TOKEN) {
+                res.status(400).send({
+                    success: false,
+                    error: { code: Controllers.Responses.VerifyEmailErrorCode.INVALID_TOKEN },
+                });
+                return;
+            }
+
+            assertNever(errorCode);
+            return;
+        }
+
+        res.status(200).send({
+            success: true,
+            result: null,
+        });
+    };
 }
 
 export const authController = new AuthController();

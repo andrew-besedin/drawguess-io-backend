@@ -38,6 +38,34 @@ class AuthController {
         });
     };
 
+    private clearSessionCookies = (res: Response): void => {
+        const secure = config.NODE_ENV === 'production';
+
+        res.clearCookie(ACCESS_TOKEN_COOKIE_NAME, {
+            httpOnly: true,
+            secure,
+            sameSite: 'lax',
+            path: '/',
+        });
+
+        res.clearCookie(REFRESH_TOKEN_COOKIE_NAME, {
+            httpOnly: true,
+            secure,
+            sameSite: 'lax',
+            path: REFRESH_TOKEN_COOKIE_PATH,
+        });
+    };
+
+    private getRefreshTokenFromCookies = (cookies: Record<string, unknown>): string | null => {
+        const refreshToken = cookies[REFRESH_TOKEN_COOKIE_NAME];
+
+        if (typeof refreshToken !== 'string' || refreshToken.length === 0) {
+            return null;
+        }
+
+        return refreshToken;
+    };
+
     register: RequestHandler<
         unknown,
         Controllers.Responses.RegisterResponse,
@@ -215,6 +243,50 @@ class AuthController {
         }
 
         const user = getMeResult.data;
+
+        res.status(200).send({
+            success: true,
+            result: {
+                id: user.id,
+                email: user.email,
+                displayName: user.displayName,
+            },
+        });
+    };
+
+    refresh: RequestHandler<unknown, Controllers.Responses.RefreshResponse> = async (req, res) => {
+        const refreshToken = this.getRefreshTokenFromCookies(req.cookies);
+
+        if (refreshToken === null) {
+            res.status(401).send({
+                success: false,
+                error: { code: SharedErrorCode.UNAUTHORIZED },
+            });
+            return;
+        }
+
+        const refreshResult = await authService.refresh({ refreshToken });
+
+        if (!refreshResult.success) {
+            const errorCode = refreshResult.data;
+
+            if (errorCode === Services.Responses.RefreshErrorCode.INVALID_REFRESH_TOKEN) {
+                this.clearSessionCookies(res);
+
+                res.status(401).send({
+                    success: false,
+                    error: { code: SharedErrorCode.UNAUTHORIZED },
+                });
+                return;
+            }
+
+            assertNever(errorCode);
+            return;
+        }
+
+        const { user, session } = refreshResult.data;
+
+        this.setSessionCookies(res, session);
 
         res.status(200).send({
             success: true,

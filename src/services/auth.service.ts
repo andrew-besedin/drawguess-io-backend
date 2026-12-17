@@ -142,6 +142,16 @@ class AuthService {
         };
     };
 
+    private revokeRefreshTokenFamily = async (
+        { familyId, now }: { familyId: string; now: Date },
+        { transaction }: RepositoryQueryMethodOptions = {},
+    ): Promise<void> => {
+        await this.refreshTokenRepository.update(
+            { revoked_at: now },
+            { where: { family_id: familyId, revoked_at: null }, transaction },
+        );
+    };
+
     private validateRegisterParams = (
         params: Services.Params.RegisterDTO,
     ):
@@ -438,6 +448,116 @@ class AuthService {
                 session,
             },
         };
+    };
+
+    private validateRefreshParams = (
+        params: Services.Params.RefreshDTO,
+    ): { success: true; data: Services.Params.RefreshDTO } | Services.Responses.RefreshErrorDTO => {
+        const refreshParamsSchema = z.object({
+            refreshToken: z
+                .string()
+                .length(43)
+                .regex(/^[A-Za-z0-9_-]+$/),
+        });
+
+        const paramsParseResult = refreshParamsSchema.safeParse(params);
+
+        if (!paramsParseResult.success) {
+            return {
+                success: false,
+                data: Services.Responses.RefreshErrorCode.INVALID_REFRESH_TOKEN,
+            };
+        }
+
+        return {
+            success: true,
+            data: paramsParseResult.data,
+        };
+    };
+
+    refresh = async (
+        params: Services.Params.RefreshDTO,
+    ): Promise<Services.Responses.RefreshDTO> => {
+        const validateParamsResult = this.validateRefreshParams(params);
+
+        if (!validateParamsResult.success) {
+            return validateParamsResult;
+        }
+
+        const { refreshToken } = validateParamsResult.data;
+
+        const tokenHash = secureTokenHelper.hashToken({ token: refreshToken });
+        const now = new Date();
+
+        return sequelize.transaction(
+            async (transaction): Promise<Services.Responses.RefreshDTO> => {
+                const storedRefreshToken = await this.refreshTokenRepository.findOne({
+                    where: { token_hash: tokenHash },
+                    transaction,
+                    lock: transaction.LOCK.UPDATE,
+                });
+
+                if (storedRefreshToken === null) {
+                    return {
+                        success: false,
+                        data: Services.Responses.RefreshErrorCode.INVALID_REFRESH_TOKEN,
+                    };
+                }
+
+                if (storedRefreshToken.isRevoked) {
+                    logger.warn(
+                        `refresh -> Reuse of a revoked refresh token detected, revoking the token family of user ${storedRefreshToken.userId}`,
+                    );
+
+                    await this.revokeRefreshTokenFamily(
+                        { familyId: storedRefreshToken.familyId, now },
+                        { transaction },
+                    );
+
+                    return {
+                        success: false,
+                        data: Services.Responses.RefreshErrorCode.INVALID_REFRESH_TOKEN,
+                    };
+                }
+
+                if (storedRefreshToken.isExpired({ now })) {
+                    return {
+                        success: false,
+                        data: Services.Responses.RefreshErrorCode.INVALID_REFRESH_TOKEN,
+                    };
+                }
+
+                const user = await this.userRepository.findOne({
+                    where: { id: storedRefreshToken.userId },
+                    transaction,
+                });
+
+                if (user === null) {
+                    return {
+                        success: false,
+                        data: Services.Responses.RefreshErrorCode.INVALID_REFRESH_TOKEN,
+                    };
+                }
+
+                await this.refreshTokenRepository.update(
+                    { revoked_at: now },
+                    { where: { id: storedRefreshToken.id }, transaction },
+                );
+
+                const session = await this.createSession(
+                    { user, familyId: storedRefreshToken.familyId, now },
+                    { transaction },
+                );
+
+                return {
+                    success: true,
+                    data: {
+                        user: this.mapUserData(user),
+                        session,
+                    },
+                };
+            },
+        );
     };
 
     getMe = async ({ userId }: Services.Params.GetMeDTO): Promise<Services.Responses.GetMeDTO> => {

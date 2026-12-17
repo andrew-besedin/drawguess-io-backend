@@ -28,4 +28,6 @@ authRouter.post(
     authController.login.bind(authController),
 );
 
+authRouter.post('/refresh', authController.refresh.bind(authController));
+
 authRouter.get('/me', middleware.authGuard, authController.getMe.bind(authController));

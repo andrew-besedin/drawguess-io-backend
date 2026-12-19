@@ -3,6 +3,10 @@ import { RequestHandler, Response } from 'express';
 import { config } from '@/config';
 import {
     ACCESS_TOKEN_COOKIE_NAME,
+    GOOGLE_COOKIE_PATH,
+    GOOGLE_OAUTH_STATE_COOKIE_NAME,
+    GOOGLE_SIGNUP_COOKIE_NAME,
+    GUEST_TOKEN_COOKIE_NAME,
     REFRESH_TOKEN_COOKIE_NAME,
     REFRESH_TOKEN_COOKIE_PATH,
 } from '@/constants';
@@ -11,47 +15,55 @@ import { Services } from '@/services/types';
 import { assertNever } from '@/utils/assert-never';
 import { Controllers } from '@/controllers/types';
 import { SharedErrorCode } from '@/controllers/types/dto/responses/shared/shared.response';
-import { AuthenticatedLocals } from '@/types/authenticated-locals';
+import { googleOAuthHelper } from '@/helpers/google-oauth.helper';
+import { identityHelper } from '@/helpers/identity.helper';
+import { secureTokenHelper } from '@/helpers/secure-token.helper';
 
 class AuthController {
+    private baseCookieOptions = () =>
+        ({
+            httpOnly: true,
+            secure: config.NODE_ENV === 'production',
+            sameSite: 'strict',
+        }) as const;
+
+    private buildFrontendUrl = (pathname: string, query: Record<string, string> = {}): string => {
+        const url = new URL(pathname, config.FRONTEND_BASE_URL);
+
+        Object.entries(query).forEach(([key, value]) => {
+            url.searchParams.set(key, value);
+        });
+
+        return url.toString();
+    };
+
     private setSessionCookies = (
         res: Response,
         session: Services.Responses.AuthSessionData,
     ): void => {
         const now = Date.now();
-        const secure = config.NODE_ENV === 'production';
 
         res.cookie(ACCESS_TOKEN_COOKIE_NAME, session.accessToken, {
-            httpOnly: true,
-            secure,
-            sameSite: 'lax',
+            ...this.baseCookieOptions(),
             path: '/',
             maxAge: session.accessTokenExpiresAt.getTime() - now,
         });
 
         res.cookie(REFRESH_TOKEN_COOKIE_NAME, session.refreshToken, {
-            httpOnly: true,
-            secure,
-            sameSite: 'lax',
+            ...this.baseCookieOptions(),
             path: REFRESH_TOKEN_COOKIE_PATH,
             maxAge: session.refreshTokenExpiresAt.getTime() - now,
         });
     };
 
     private clearSessionCookies = (res: Response): void => {
-        const secure = config.NODE_ENV === 'production';
-
         res.clearCookie(ACCESS_TOKEN_COOKIE_NAME, {
-            httpOnly: true,
-            secure,
-            sameSite: 'lax',
+            ...this.baseCookieOptions(),
             path: '/',
         });
 
         res.clearCookie(REFRESH_TOKEN_COOKIE_NAME, {
-            httpOnly: true,
-            secure,
-            sameSite: 'lax',
+            ...this.baseCookieOptions(),
             path: REFRESH_TOKEN_COOKIE_PATH,
         });
     };
@@ -218,19 +230,15 @@ class AuthController {
         });
     };
 
-    getMe: RequestHandler<
-        unknown,
-        Controllers.Responses.GetMeResponse,
-        unknown,
-        unknown,
-        AuthenticatedLocals
-    > = async (_req, res) => {
-        const getMeResult = await authService.getMe({ userId: res.locals.user.id });
+    getMe: RequestHandler<unknown, Controllers.Responses.GetMeResponse> = async (req, res) => {
+        const getCurrentIdentityResult = await authService.getCurrentIdentity(
+            identityHelper.readSessionCookies(req.cookies),
+        );
 
-        if (!getMeResult.success) {
-            const errorCode = getMeResult.data;
+        if (!getCurrentIdentityResult.success) {
+            const errorCode = getCurrentIdentityResult.data;
 
-            if (errorCode === Services.Responses.GetMeErrorCode.USER_NOT_FOUND) {
+            if (errorCode === Services.Responses.GetCurrentIdentityErrorCode.UNAUTHENTICATED) {
                 res.status(401).send({
                     success: false,
                     error: { code: SharedErrorCode.UNAUTHORIZED },
@@ -242,7 +250,325 @@ class AuthController {
             return;
         }
 
-        const user = getMeResult.data;
+        const identity = getCurrentIdentityResult.data;
+
+        if (identity.type === Services.Responses.CurrentIdentityType.USER) {
+            res.status(200).send({
+                success: true,
+                result: {
+                    type: Controllers.Responses.GetMeDTOType.USER,
+                    id: identity.user.id,
+                    email: identity.user.email,
+                    displayName: identity.user.displayName,
+                },
+            });
+            return;
+        }
+
+        if (identity.type === Services.Responses.CurrentIdentityType.GUEST) {
+            res.status(200).send({
+                success: true,
+                result: {
+                    type: Controllers.Responses.GetMeDTOType.GUEST,
+                    id: identity.guest.id,
+                    displayName: identity.guest.displayName,
+                },
+            });
+            return;
+        }
+
+        assertNever(identity);
+    };
+
+    logout: RequestHandler<unknown, Controllers.Responses.LogoutResponse> = async (req, res) => {
+        await authService.logout({ refreshToken: this.getRefreshTokenFromCookies(req.cookies) });
+
+        this.clearSessionCookies(res);
+
+        res.status(200).send({
+            success: true,
+            result: null,
+        });
+    };
+
+    resendVerification: RequestHandler<
+        unknown,
+        Controllers.Responses.ResendVerificationResponse,
+        Controllers.Params.ResendVerificationBodyDTO
+    > = async (req, res) => {
+        await authService.resendVerification({ email: req.body.email });
+
+        res.status(200).send({
+            success: true,
+            result: null,
+        });
+    };
+
+    requestPasswordReset: RequestHandler<
+        unknown,
+        Controllers.Responses.RequestPasswordResetResponse,
+        Controllers.Params.RequestPasswordResetBodyDTO
+    > = async (req, res) => {
+        await authService.requestPasswordReset({ email: req.body.email });
+
+        res.status(200).send({
+            success: true,
+            result: null,
+        });
+    };
+
+    confirmPasswordReset: RequestHandler<
+        unknown,
+        Controllers.Responses.ConfirmPasswordResetResponse,
+        Controllers.Params.ConfirmPasswordResetBodyDTO
+    > = async (req, res) => {
+        const { token, password } = req.body;
+
+        const confirmPasswordResetResult = await authService.confirmPasswordReset({
+            token,
+            password,
+        });
+
+        if (!confirmPasswordResetResult.success) {
+            const errorCode = confirmPasswordResetResult.data;
+
+            if (errorCode === Services.Responses.ConfirmPasswordResetErrorCode.INVALID_TOKEN) {
+                res.status(400).send({
+                    success: false,
+                    error: {
+                        code: Controllers.Responses.ConfirmPasswordResetErrorCode.INVALID_TOKEN,
+                    },
+                });
+                return;
+            }
+
+            if (errorCode === Services.Responses.ConfirmPasswordResetErrorCode.INVALID_PASSWORD) {
+                res.status(400).send({
+                    success: false,
+                    error: {
+                        code: Controllers.Responses.ConfirmPasswordResetErrorCode.INVALID_PASSWORD,
+                    },
+                });
+                return;
+            }
+
+            assertNever(errorCode);
+            return;
+        }
+
+        res.status(200).send({
+            success: true,
+            result: null,
+        });
+    };
+
+    loginAsGuest: RequestHandler<
+        unknown,
+        Controllers.Responses.LoginAsGuestResponse,
+        Controllers.Params.LoginAsGuestBodyDTO
+    > = async (req, res) => {
+        const loginAsGuestResult = await authService.loginAsGuest({
+            displayName: req.body.displayName,
+        });
+
+        if (!loginAsGuestResult.success) {
+            const errorCode = loginAsGuestResult.data;
+
+            if (errorCode === Services.Responses.LoginAsGuestErrorCode.INVALID_DISPLAY_NAME) {
+                res.status(400).send({
+                    success: false,
+                    error: {
+                        code: Controllers.Responses.LoginAsGuestErrorCode.INVALID_DISPLAY_NAME,
+                    },
+                });
+                return;
+            }
+
+            assertNever(errorCode);
+            return;
+        }
+
+        const { guest, guestToken, guestTokenExpiresAt } = loginAsGuestResult.data;
+
+        res.cookie(GUEST_TOKEN_COOKIE_NAME, guestToken, {
+            ...this.baseCookieOptions(),
+            path: '/',
+            maxAge: guestTokenExpiresAt.getTime() - Date.now(),
+        });
+
+        res.status(200).send({
+            success: true,
+            result: {
+                type: 'GUEST',
+                id: guest.id,
+                displayName: guest.displayName,
+            },
+        });
+    };
+
+    googleStart: RequestHandler = async (_req, res) => {
+        const state = secureTokenHelper.generateToken();
+
+        const { authorizationUrl, codeVerifier } =
+            await googleOAuthHelper.createAuthorizationRequest({ state });
+
+        res.cookie(GOOGLE_OAUTH_STATE_COOKIE_NAME, `${state}:${codeVerifier}`, {
+            ...this.baseCookieOptions(),
+            sameSite: 'lax',
+            path: GOOGLE_COOKIE_PATH,
+            maxAge: googleOAuthHelper.OAUTH_STATE_TTL_MS,
+        });
+
+        res.redirect(302, authorizationUrl);
+    };
+
+    googleCallback: RequestHandler = async (req, res) => {
+        const storedState = identityHelper.readCookie(req.cookies, GOOGLE_OAUTH_STATE_COOKIE_NAME);
+
+        res.clearCookie(GOOGLE_OAUTH_STATE_COOKIE_NAME, {
+            ...this.baseCookieOptions(),
+            sameSite: 'lax',
+            path: GOOGLE_COOKIE_PATH,
+        });
+
+        const redirectToLoginWithError = (errorCode: string): void => {
+            res.redirect(302, this.buildFrontendUrl('/login', { error: errorCode }));
+        };
+
+        const { code, state } = req.query;
+
+        if (typeof code !== 'string' || typeof state !== 'string' || storedState === null) {
+            redirectToLoginWithError(Services.Responses.GoogleSignInErrorCode.GOOGLE_AUTH_FAILED);
+            return;
+        }
+
+        const separatorIndex = storedState.indexOf(':');
+        const expectedState = storedState.slice(0, separatorIndex);
+        const codeVerifier = storedState.slice(separatorIndex + 1);
+
+        if (separatorIndex === -1 || expectedState !== state) {
+            redirectToLoginWithError(Services.Responses.GoogleSignInErrorCode.GOOGLE_AUTH_FAILED);
+            return;
+        }
+
+        const googleSignInResult = await authService.googleSignIn({ code, codeVerifier });
+
+        if (!googleSignInResult.success) {
+            redirectToLoginWithError(googleSignInResult.data);
+            return;
+        }
+
+        const signInData = googleSignInResult.data;
+
+        if (signInData.type === Services.Responses.GoogleSignInResultType.SIGNED_IN) {
+            this.setSessionCookies(res, signInData.session);
+            res.redirect(302, this.buildFrontendUrl('/'));
+            return;
+        }
+
+        if (signInData.type === Services.Responses.GoogleSignInResultType.DISPLAY_NAME_REQUIRED) {
+            res.cookie(GOOGLE_SIGNUP_COOKIE_NAME, signInData.signupToken, {
+                ...this.baseCookieOptions(),
+                path: GOOGLE_COOKIE_PATH,
+                maxAge: signInData.signupTokenExpiresAt.getTime() - Date.now(),
+            });
+
+            res.redirect(
+                302,
+                this.buildFrontendUrl('/auth/choose-name', {
+                    suggestedName: signInData.suggestedDisplayName,
+                }),
+            );
+            return;
+        }
+
+        assertNever(signInData);
+    };
+
+    completeGoogleSignup: RequestHandler<
+        unknown,
+        Controllers.Responses.CompleteGoogleSignupResponse,
+        Controllers.Params.CompleteGoogleSignupBodyDTO
+    > = async (req, res) => {
+        const signupToken = identityHelper.readCookie(req.cookies, GOOGLE_SIGNUP_COOKIE_NAME);
+
+        if (signupToken === null) {
+            res.status(400).send({
+                success: false,
+                error: {
+                    code: Controllers.Responses.CompleteGoogleSignupErrorCode.INVALID_SIGNUP_TOKEN,
+                },
+            });
+            return;
+        }
+
+        const completeResult = await authService.completeGoogleSignup({
+            signupToken,
+            displayName: req.body.displayName,
+        });
+
+        if (!completeResult.success) {
+            const errorCode = completeResult.data;
+
+            if (
+                errorCode === Services.Responses.CompleteGoogleSignupErrorCode.INVALID_SIGNUP_TOKEN
+            ) {
+                res.status(400).send({
+                    success: false,
+                    error: {
+                        code: Controllers.Responses.CompleteGoogleSignupErrorCode
+                            .INVALID_SIGNUP_TOKEN,
+                    },
+                });
+                return;
+            }
+
+            if (
+                errorCode === Services.Responses.CompleteGoogleSignupErrorCode.INVALID_DISPLAY_NAME
+            ) {
+                res.status(400).send({
+                    success: false,
+                    error: {
+                        code: Controllers.Responses.CompleteGoogleSignupErrorCode
+                            .INVALID_DISPLAY_NAME,
+                    },
+                });
+                return;
+            }
+
+            if (errorCode === Services.Responses.CompleteGoogleSignupErrorCode.DISPLAY_NAME_TAKEN) {
+                res.status(409).send({
+                    success: false,
+                    error: {
+                        code: Controllers.Responses.CompleteGoogleSignupErrorCode
+                            .DISPLAY_NAME_TAKEN,
+                    },
+                });
+                return;
+            }
+
+            if (errorCode === Services.Responses.CompleteGoogleSignupErrorCode.EMAIL_TAKEN) {
+                res.status(409).send({
+                    success: false,
+                    error: {
+                        code: Controllers.Responses.CompleteGoogleSignupErrorCode.EMAIL_TAKEN,
+                    },
+                });
+                return;
+            }
+
+            assertNever(errorCode);
+            return;
+        }
+
+        const { user, session } = completeResult.data;
+
+        res.clearCookie(GOOGLE_SIGNUP_COOKIE_NAME, {
+            ...this.baseCookieOptions(),
+            path: GOOGLE_COOKIE_PATH,
+        });
+
+        this.setSessionCookies(res, session);
 
         res.status(200).send({
             success: true,

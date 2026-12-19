@@ -17,6 +17,9 @@ const envSchema = sharedEnvSchema.extend({
     TRUST_PROXY_DEPTH: z.coerce.number().int().nonnegative(),
 
     FRONTEND_BASE_URL: z.url(),
+
+    GOOGLE_CLIENT_ID: z.string().min(1),
+    GOOGLE_CLIENT_SECRET: z.string().min(1),
 });
 
 export const config = parseEnv(envSchema);

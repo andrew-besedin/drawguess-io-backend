@@ -11,7 +11,8 @@ import {
 import { ACCESS_TOKEN_COOKIE_NAME } from '@/constants';
 import { authTokenHelper } from '@/helpers/auth-token.helper';
 import { Helpers } from '@/helpers/types';
-import { AuthenticatedLocals } from '@/types/authenticated-locals';
+import { AuthenticatedLocals, PlayerLocals } from '@/types/authenticated-locals';
+import { identityHelper } from '@/helpers/identity.helper';
 import { assertNever } from '@/utils/assert-never';
 import { logger } from '@/utils/logger';
 
@@ -26,6 +27,14 @@ class Middleware {
     defaultRateLimitMiddleware = rateLimit({
         windowMs: 10 * 60 * 1000,
         limit: 6000,
+        message: this.tooManyRequestsMessage,
+        standardHeaders: 'draft-8',
+        legacyHeaders: false,
+    });
+
+    emailSendingRateLimitMiddleware = rateLimit({
+        windowMs: 15 * 60 * 1000,
+        limit: 10,
         message: this.tooManyRequestsMessage,
         standardHeaders: 'draft-8',
         legacyHeaders: false,
@@ -52,6 +61,23 @@ class Middleware {
         this.jsonParserMiddleware,
         this.cookieParserMiddleware,
     ];
+
+    identityGuard: RequestHandler<unknown, SharedErrorResponse, unknown, unknown, PlayerLocals> = (
+        req,
+        res,
+        next,
+    ): void => {
+        const player = identityHelper.resolvePlayer(req.cookies);
+
+        if (player === null) {
+            this.sendUnauthorized(res);
+            return;
+        }
+
+        res.locals.player = player;
+
+        next();
+    };
 
     private sendUnauthorized = (res: Response<SharedErrorResponse>): void => {
         res.status(401).send({

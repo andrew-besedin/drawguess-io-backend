@@ -1,3 +1,12 @@
+export const DISPLAY_NAME_MIN_LENGTH = 2;
+export const DISPLAY_NAME_MAX_LENGTH = 20;
+export const DISPLAY_NAME_PATTERN = /^[\p{L}\p{N}_.-]+(?: [\p{L}\p{N}_.-]+)*$/u;
+
+export const PASSWORD_MIN_LENGTH = 8;
+export const PASSWORD_MAX_BYTES = 72;
+
+export const EMAIL_MAX_LENGTH = 254;
+
 type UserState = {
     id: string;
     email: string;

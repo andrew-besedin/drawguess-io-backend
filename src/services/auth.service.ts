@@ -1,4 +1,4 @@
-import { UniqueConstraintError } from 'sequelize';
+import { Op, UniqueConstraintError } from 'sequelize';
 import { RateLimiterMemory } from 'rate-limiter-flexible';
 import { z } from 'zod';
 
@@ -11,7 +11,19 @@ import { authTokenHelper } from '@/helpers/auth-token.helper';
 import { passwordHelper } from '@/helpers/password.helper';
 import { secureTokenHelper } from '@/helpers/secure-token.helper';
 import { mailQueueHelper } from '@/helpers/mail-queue.helper';
-import { User } from '@/entities/user.entity';
+import { guestTokenHelper } from '@/helpers/guest-token.helper';
+import { googleOAuthHelper } from '@/helpers/google-oauth.helper';
+import { identityHelper } from '@/helpers/identity.helper';
+import { buildGuestPlayerId } from '@/types/player-identity';
+import {
+    DISPLAY_NAME_MAX_LENGTH,
+    DISPLAY_NAME_MIN_LENGTH,
+    DISPLAY_NAME_PATTERN,
+    EMAIL_MAX_LENGTH,
+    PASSWORD_MAX_BYTES,
+    PASSWORD_MIN_LENGTH,
+    User,
+} from '@/entities/user.entity';
 import { EmailTokenPurpose } from '@/entities/email-token.entity';
 import { Services } from '@/services/types';
 import {
@@ -27,6 +39,8 @@ import { logger } from '@/utils/logger';
 class AuthService {
     private readonly EMAIL_VERIFICATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
     private readonly REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+    private readonly PASSWORD_RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
+    private readonly EMAIL_RESEND_COOLDOWN_MS = 60 * 1000;
 
     private readonly LOGIN_MAX_FAILED_ATTEMPTS = 5;
     private readonly LOGIN_FAILED_ATTEMPTS_WINDOW_SECONDS = 15 * 60;
@@ -157,19 +171,23 @@ class AuthService {
     ):
         | { success: true; data: Services.Params.RegisterDTO }
         | Services.Responses.RegisterErrorDTO => {
-        const emailSchema = z.string().trim().toLowerCase().pipe(z.email().max(254));
+        const emailSchema = z
+            .string()
+            .trim()
+            .toLowerCase()
+            .pipe(z.email().max(EMAIL_MAX_LENGTH));
 
         const displayNameSchema = z
             .string()
             .trim()
-            .min(2)
-            .max(20)
-            .regex(/^[\p{L}\p{N}_.-]+(?: [\p{L}\p{N}_.-]+)*$/u);
+            .min(DISPLAY_NAME_MIN_LENGTH)
+            .max(DISPLAY_NAME_MAX_LENGTH)
+            .regex(DISPLAY_NAME_PATTERN);
 
         const passwordSchema = z
             .string()
-            .min(8)
-            .refine((password) => Buffer.byteLength(password, 'utf8') <= 72);
+            .min(PASSWORD_MIN_LENGTH)
+            .refine((password) => Buffer.byteLength(password, 'utf8') <= PASSWORD_MAX_BYTES);
 
         const emailParseResult = emailSchema.safeParse(params.email);
 
@@ -367,11 +385,11 @@ class AuthService {
         params: Services.Params.LoginDTO,
     ): { success: true; data: Services.Params.LoginDTO } | Services.Responses.LoginErrorDTO => {
         const loginParamsSchema = z.object({
-            email: z.string().trim().toLowerCase().pipe(z.email().max(254)),
+            email: z.string().trim().toLowerCase().pipe(z.email().max(EMAIL_MAX_LENGTH)),
             password: z
                 .string()
                 .min(1)
-                .refine((password) => Buffer.byteLength(password, 'utf8') <= 72),
+                .refine((password) => Buffer.byteLength(password, 'utf8') <= PASSWORD_MAX_BYTES),
         });
 
         const paramsParseResult = loginParamsSchema.safeParse(params);
@@ -573,6 +591,621 @@ class AuthService {
         return {
             success: true,
             data: this.mapUserData(user),
+        };
+    };
+
+    private isEmailCooldownActive = async (
+        { userId, purpose, now }: { userId: string; purpose: EmailTokenPurpose; now: Date },
+        { transaction }: RepositoryQueryMethodOptions = {},
+    ): Promise<boolean> => {
+        const lastEmailToken = await this.emailTokenRepository.findOne({
+            where: { user_id: userId, purpose },
+            order: [['created_at', 'DESC']],
+            transaction,
+        });
+
+        if (lastEmailToken === null) {
+            return false;
+        }
+
+        return now.getTime() - lastEmailToken.createdAt.getTime() < this.EMAIL_RESEND_COOLDOWN_MS;
+    };
+
+    private parseEmail = (email: string): string | null => {
+        const emailSchema = z
+            .string()
+            .trim()
+            .toLowerCase()
+            .pipe(z.email().max(EMAIL_MAX_LENGTH));
+
+        const emailParseResult = emailSchema.safeParse(email);
+
+        return emailParseResult.success ? emailParseResult.data : null;
+    };
+
+    private parseDisplayName = (displayName: string): string | null => {
+        const displayNameSchema = z
+            .string()
+            .trim()
+            .min(DISPLAY_NAME_MIN_LENGTH)
+            .max(DISPLAY_NAME_MAX_LENGTH)
+            .regex(DISPLAY_NAME_PATTERN);
+
+        const displayNameParseResult = displayNameSchema.safeParse(displayName);
+
+        return displayNameParseResult.success ? displayNameParseResult.data : null;
+    };
+
+    private parsePassword = (password: string): string | null => {
+        const passwordSchema = z
+            .string()
+            .min(PASSWORD_MIN_LENGTH)
+            .refine((value) => Buffer.byteLength(value, 'utf8') <= PASSWORD_MAX_BYTES);
+
+        const passwordParseResult = passwordSchema.safeParse(password);
+
+        return passwordParseResult.success ? passwordParseResult.data : null;
+    };
+
+    logout = async ({ refreshToken }: Services.Params.LogoutDTO): Promise<Services.Responses.LogoutDTO> => {
+        if (refreshToken === null) {
+            return {
+                success: true,
+                data: null,
+            };
+        }
+
+        const storedRefreshToken = await this.refreshTokenRepository.findOne({
+            where: { token_hash: secureTokenHelper.hashToken({ token: refreshToken }) },
+        });
+
+        if (storedRefreshToken !== null) {
+            await this.revokeRefreshTokenFamily({
+                familyId: storedRefreshToken.familyId,
+                now: new Date(),
+            });
+        }
+
+        return {
+            success: true,
+            data: null,
+        };
+    };
+
+    resendVerification = async (
+        params: Services.Params.ResendVerificationDTO,
+    ): Promise<Services.Responses.ResendVerificationDTO> => {
+        const email = this.parseEmail(params.email);
+
+        if (email === null) {
+            return {
+                success: true,
+                data: null,
+            };
+        }
+
+        const now = new Date();
+
+        const verificationEmail = await sequelize.transaction(async (transaction) => {
+            const user = await this.userRepository.findOne({
+                where: { email },
+                transaction,
+                lock: transaction.LOCK.UPDATE,
+            });
+
+            if (user === null || user.isEmailVerified) {
+                return null;
+            }
+
+            const isCooldownActive = await this.isEmailCooldownActive(
+                { userId: user.id, purpose: EmailTokenPurpose.VERIFY_EMAIL, now },
+                { transaction },
+            );
+
+            if (isCooldownActive) {
+                return null;
+            }
+
+            const token = await this.createEmailToken(
+                {
+                    userId: user.id,
+                    purpose: EmailTokenPurpose.VERIFY_EMAIL,
+                    ttlMs: this.EMAIL_VERIFICATION_TOKEN_TTL_MS,
+                    now,
+                },
+                { transaction },
+            );
+
+            return { user, token };
+        });
+
+        if (verificationEmail !== null) {
+            this.enqueueEmailInBackground({
+                enqueuePromise: mailQueueHelper.enqueueEmailVerification({
+                    to: verificationEmail.user.email,
+                    displayName: verificationEmail.user.displayName,
+                    link: this.buildFrontendLink({
+                        pathname: '/verify-email',
+                        token: verificationEmail.token,
+                    }),
+                }),
+                context: 'resendVerification',
+            });
+        }
+
+        return {
+            success: true,
+            data: null,
+        };
+    };
+
+    requestPasswordReset = async (
+        params: Services.Params.RequestPasswordResetDTO,
+    ): Promise<Services.Responses.RequestPasswordResetDTO> => {
+        const email = this.parseEmail(params.email);
+
+        if (email === null) {
+            return {
+                success: true,
+                data: null,
+            };
+        }
+
+        const now = new Date();
+
+        const passwordResetEmail = await sequelize.transaction(async (transaction) => {
+            const user = await this.userRepository.findOne({
+                where: { email },
+                transaction,
+                lock: transaction.LOCK.UPDATE,
+            });
+
+            if (user === null) {
+                return null;
+            }
+
+            const isCooldownActive = await this.isEmailCooldownActive(
+                { userId: user.id, purpose: EmailTokenPurpose.RESET_PASSWORD, now },
+                { transaction },
+            );
+
+            if (isCooldownActive) {
+                return null;
+            }
+
+            const token = await this.createEmailToken(
+                {
+                    userId: user.id,
+                    purpose: EmailTokenPurpose.RESET_PASSWORD,
+                    ttlMs: this.PASSWORD_RESET_TOKEN_TTL_MS,
+                    now,
+                },
+                { transaction },
+            );
+
+            return { user, token };
+        });
+
+        if (passwordResetEmail !== null) {
+            this.enqueueEmailInBackground({
+                enqueuePromise: mailQueueHelper.enqueuePasswordReset({
+                    to: passwordResetEmail.user.email,
+                    displayName: passwordResetEmail.user.displayName,
+                    link: this.buildFrontendLink({
+                        pathname: '/reset-password',
+                        token: passwordResetEmail.token,
+                    }),
+                }),
+                context: 'requestPasswordReset',
+            });
+        }
+
+        return {
+            success: true,
+            data: null,
+        };
+    };
+
+    private validateConfirmPasswordResetParams = (
+        params: Services.Params.ConfirmPasswordResetDTO,
+    ):
+        | { success: true; data: Services.Params.ConfirmPasswordResetDTO }
+        | Services.Responses.ConfirmPasswordResetErrorDTO => {
+        const tokenSchema = z
+            .string()
+            .length(43)
+            .regex(/^[A-Za-z0-9_-]+$/);
+
+        const tokenParseResult = tokenSchema.safeParse(params.token);
+
+        if (!tokenParseResult.success) {
+            return {
+                success: false,
+                data: Services.Responses.ConfirmPasswordResetErrorCode.INVALID_TOKEN,
+            };
+        }
+
+        const password = this.parsePassword(params.password);
+
+        if (password === null) {
+            return {
+                success: false,
+                data: Services.Responses.ConfirmPasswordResetErrorCode.INVALID_PASSWORD,
+            };
+        }
+
+        return {
+            success: true,
+            data: {
+                token: tokenParseResult.data,
+                password,
+            },
+        };
+    };
+
+    confirmPasswordReset = async (
+        params: Services.Params.ConfirmPasswordResetDTO,
+    ): Promise<Services.Responses.ConfirmPasswordResetDTO> => {
+        const validateParamsResult = this.validateConfirmPasswordResetParams(params);
+
+        if (!validateParamsResult.success) {
+            return validateParamsResult;
+        }
+
+        const { token, password } = validateParamsResult.data;
+
+        const passwordHash = await passwordHelper.hashPassword({ password });
+        const tokenHash = secureTokenHelper.hashToken({ token });
+        const now = new Date();
+
+        return sequelize.transaction(
+            async (transaction): Promise<Services.Responses.ConfirmPasswordResetDTO> => {
+                const emailToken = await this.emailTokenRepository.findOne({
+                    where: { token_hash: tokenHash, purpose: EmailTokenPurpose.RESET_PASSWORD },
+                    transaction,
+                    lock: transaction.LOCK.UPDATE,
+                });
+
+                if (emailToken === null || !emailToken.isUsable({ now })) {
+                    return {
+                        success: false,
+                        data: Services.Responses.ConfirmPasswordResetErrorCode.INVALID_TOKEN,
+                    };
+                }
+
+                await this.emailTokenRepository.update(
+                    { used_at: now },
+                    { where: { id: emailToken.id }, transaction },
+                );
+
+                await this.userRepository.update(
+                    { password_hash: passwordHash },
+                    { where: { id: emailToken.userId }, transaction },
+                );
+
+                await this.userRepository.update(
+                    { email_verified_at: now },
+                    { where: { id: emailToken.userId, email_verified_at: null }, transaction },
+                );
+
+                await this.refreshTokenRepository.update(
+                    { revoked_at: now },
+                    { where: { user_id: emailToken.userId, revoked_at: null }, transaction },
+                );
+
+                return {
+                    success: true,
+                    data: null,
+                };
+            },
+        );
+    };
+
+    loginAsGuest = async (
+        params: Services.Params.LoginAsGuestDTO,
+    ): Promise<Services.Responses.LoginAsGuestDTO> => {
+        const displayName = this.parseDisplayName(params.displayName);
+
+        if (displayName === null) {
+            return {
+                success: false,
+                data: Services.Responses.LoginAsGuestErrorCode.INVALID_DISPLAY_NAME,
+            };
+        }
+
+        const guestId = generateId();
+
+        const { token, expiresAt } = guestTokenHelper.issueToken({ guestId, displayName });
+
+        return {
+            success: true,
+            data: {
+                guest: {
+                    id: buildGuestPlayerId(guestId),
+                    displayName,
+                },
+                guestToken: token,
+                guestTokenExpiresAt: expiresAt,
+            },
+        };
+    };
+
+    private suggestDisplayName = ({ name, email }: { name: string | null; email: string }): string => {
+        const sanitize = (value: string): string =>
+            value
+                .replace(/[^\p{L}\p{N}_. -]/gu, '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, DISPLAY_NAME_MAX_LENGTH)
+                .trim();
+
+        const candidates = [sanitize(name ?? ''), sanitize(email.split('@')[0] ?? '')];
+
+        return (
+            candidates.find((candidate) => this.parseDisplayName(candidate) !== null) ?? 'Игрок'
+        );
+    };
+
+    private signInUser = async (user: User): Promise<Services.Responses.AuthUserWithSessionData> => {
+        const session = await this.createSession({
+            user,
+            familyId: generateId(),
+            now: new Date(),
+        });
+
+        return {
+            user: this.mapUserData(user),
+            session,
+        };
+    };
+
+    googleSignIn = async ({
+        code,
+        codeVerifier,
+    }: Services.Params.GoogleSignInDTO): Promise<Services.Responses.GoogleSignInDTO> => {
+        const exchangeResult = await googleOAuthHelper.exchangeCode({ code, codeVerifier });
+
+        if (!exchangeResult.success) {
+            return {
+                success: false,
+                data: Services.Responses.GoogleSignInErrorCode.GOOGLE_AUTH_FAILED,
+            };
+        }
+
+        const { googleId, isEmailVerified, name } = exchangeResult.data;
+
+        if (!isEmailVerified) {
+            return {
+                success: false,
+                data: Services.Responses.GoogleSignInErrorCode.GOOGLE_EMAIL_NOT_VERIFIED,
+            };
+        }
+
+        const email = exchangeResult.data.email.trim().toLowerCase();
+        const now = new Date();
+
+        const existingUser = await sequelize.transaction(async (transaction) => {
+            const userByGoogleId = await this.userRepository.findOne({
+                where: { google_id: googleId },
+                transaction,
+            });
+
+            if (userByGoogleId !== null) {
+                return userByGoogleId;
+            }
+
+            const userByEmail = await this.userRepository.findOne({
+                where: { email },
+                transaction,
+                lock: transaction.LOCK.UPDATE,
+            });
+
+            if (userByEmail === null) {
+                return null;
+            }
+
+            await this.userRepository.update(
+                {
+                    google_id: googleId,
+                    email_verified_at: userByEmail.emailVerifiedAt ?? now,
+                    password_hash: userByEmail.isEmailVerified ? userByEmail.passwordHash : null,
+                },
+                { where: { id: userByEmail.id }, transaction },
+            );
+
+            return userByEmail;
+        });
+
+        if (existingUser !== null) {
+            return {
+                success: true,
+                data: {
+                    type: Services.Responses.GoogleSignInResultType.SIGNED_IN,
+                    ...(await this.signInUser(existingUser)),
+                },
+            };
+        }
+
+        const suggestedDisplayName = this.suggestDisplayName({ name, email });
+
+        try {
+            const createdUser = await this.userRepository.create({
+                email,
+                display_name: suggestedDisplayName,
+                google_id: googleId,
+                email_verified_at: now,
+            });
+
+            return {
+                success: true,
+                data: {
+                    type: Services.Responses.GoogleSignInResultType.SIGNED_IN,
+                    ...(await this.signInUser(createdUser)),
+                },
+            };
+        } catch (error) {
+            if (
+                error instanceof UniqueConstraintError &&
+                this.getUniqueConstraintName(error) === UserUniqueConstraint.DISPLAY_NAME
+            ) {
+                return {
+                    success: true,
+                    data: {
+                        type: Services.Responses.GoogleSignInResultType.DISPLAY_NAME_REQUIRED,
+                        signupToken: googleOAuthHelper.issueSignupToken({ googleId, email }),
+                        signupTokenExpiresAt: new Date(
+                            now.getTime() + googleOAuthHelper.SIGNUP_TOKEN_TTL_MS,
+                        ),
+                        suggestedDisplayName,
+                    },
+                };
+            }
+
+            if (error instanceof UniqueConstraintError) {
+                return {
+                    success: false,
+                    data: Services.Responses.GoogleSignInErrorCode.GOOGLE_AUTH_FAILED,
+                };
+            }
+
+            throw error;
+        }
+    };
+
+    completeGoogleSignup = async (
+        params: Services.Params.CompleteGoogleSignupDTO,
+    ): Promise<Services.Responses.CompleteGoogleSignupDTO> => {
+        const signupTokenPayload = googleOAuthHelper.verifySignupToken({
+            token: params.signupToken,
+        });
+
+        if (signupTokenPayload === null) {
+            return {
+                success: false,
+                data: Services.Responses.CompleteGoogleSignupErrorCode.INVALID_SIGNUP_TOKEN,
+            };
+        }
+
+        const displayName = this.parseDisplayName(params.displayName);
+
+        if (displayName === null) {
+            return {
+                success: false,
+                data: Services.Responses.CompleteGoogleSignupErrorCode.INVALID_DISPLAY_NAME,
+            };
+        }
+
+        try {
+            const user = await this.userRepository.create({
+                email: signupTokenPayload.email,
+                display_name: displayName,
+                google_id: signupTokenPayload.googleId,
+                email_verified_at: new Date(),
+            });
+
+            return {
+                success: true,
+                data: await this.signInUser(user),
+            };
+        } catch (error) {
+            if (error instanceof UniqueConstraintError) {
+                const constraintName = this.getUniqueConstraintName(error);
+
+                if (constraintName === UserUniqueConstraint.DISPLAY_NAME) {
+                    return {
+                        success: false,
+                        data: Services.Responses.CompleteGoogleSignupErrorCode.DISPLAY_NAME_TAKEN,
+                    };
+                }
+
+                if (constraintName === UserUniqueConstraint.EMAIL) {
+                    return {
+                        success: false,
+                        data: Services.Responses.CompleteGoogleSignupErrorCode.EMAIL_TAKEN,
+                    };
+                }
+
+                return {
+                    success: false,
+                    data: Services.Responses.CompleteGoogleSignupErrorCode.INVALID_SIGNUP_TOKEN,
+                };
+            }
+
+            throw error;
+        }
+    };
+
+    getCurrentIdentity = async ({
+        accessToken,
+        refreshToken,
+        guestToken,
+    }: Services.Params.GetCurrentIdentityDTO): Promise<Services.Responses.GetCurrentIdentityDTO> => {
+        const userIdentity = identityHelper.resolveUser(accessToken);
+
+        if (userIdentity !== null && userIdentity.userId !== null) {
+            const getMeResult = await this.getMe({ userId: userIdentity.userId });
+
+            if (!getMeResult.success) {
+                return {
+                    success: false,
+                    data: Services.Responses.GetCurrentIdentityErrorCode.UNAUTHENTICATED,
+                };
+            }
+
+            return {
+                success: true,
+                data: {
+                    type: Services.Responses.CurrentIdentityType.USER,
+                    user: getMeResult.data,
+                },
+            };
+        }
+
+        if (refreshToken !== null) {
+            return {
+                success: false,
+                data: Services.Responses.GetCurrentIdentityErrorCode.UNAUTHENTICATED,
+            };
+        }
+
+        const guestIdentity = identityHelper.resolveGuest(guestToken);
+
+        if (guestIdentity === null) {
+            return {
+                success: false,
+                data: Services.Responses.GetCurrentIdentityErrorCode.UNAUTHENTICATED,
+            };
+        }
+
+        return {
+            success: true,
+            data: {
+                type: Services.Responses.CurrentIdentityType.GUEST,
+                guest: {
+                    id: guestIdentity.id,
+                    displayName: guestIdentity.displayName,
+                },
+            },
+        };
+    };
+
+    deleteExpiredTokens = async (): Promise<Services.Responses.DeleteExpiredTokensDTO> => {
+        const now = new Date();
+
+        const deletedRefreshTokensCount = await this.refreshTokenRepository.delete({
+            where: { expires_at: { [Op.lt]: now } },
+        });
+
+        const deletedEmailTokensCount = await this.emailTokenRepository.delete({
+            where: { expires_at: { [Op.lt]: now } },
+        });
+
+        return {
+            success: true,
+            data: {
+                deletedRefreshTokensCount,
+                deletedEmailTokensCount,
+            },
         };
     };
 }

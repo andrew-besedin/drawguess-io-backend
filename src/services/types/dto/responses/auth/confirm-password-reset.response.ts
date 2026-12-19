@@ -1,5 +1,6 @@
 export enum ConfirmPasswordResetErrorCode {
     INVALID_TOKEN = 'INVALID_TOKEN',
+    INVALID_PASSWORD = 'INVALID_PASSWORD',
 }
 
 export type ConfirmPasswordResetSuccessDTO = {

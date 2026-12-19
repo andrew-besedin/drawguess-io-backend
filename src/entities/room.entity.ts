@@ -177,7 +177,7 @@ export class Room {
     getPlayer = (playerId: string): RoomPlayer | null => this.state.players.get(playerId) ?? null;
 
     pullEvents = (): RoomEvent[] => {
-        const events = this.events;
+        const { events } = this;
         this.events = [];
 
         return events;
@@ -411,7 +411,13 @@ export class Room {
         return success(null);
     };
 
-    private startNextTurn = ({ now, wordOptions }: { now: number; wordOptions: string[] }): void => {
+    private startNextTurn = ({
+        now,
+        wordOptions,
+    }: {
+        now: number;
+        wordOptions: string[];
+    }): void => {
         const { game } = this.state;
 
         if (game === null) {
@@ -497,7 +503,11 @@ export class Room {
     autoChooseWord = ({ turnId, now }: { turnId: number; now: number }): void => {
         const { turn } = this.state;
 
-        if (this.state.roomState !== RoomState.CHOOSING_WORD || turn === null || turn.id !== turnId) {
+        if (
+            this.state.roomState !== RoomState.CHOOSING_WORD ||
+            turn === null ||
+            turn.id !== turnId
+        ) {
             return;
         }
 
@@ -752,7 +762,12 @@ export class Room {
 
         const { turn, game } = this.state;
 
-        if (this.state.roomState === RoomState.DRAWING && turn !== null && game !== null && turn.word !== null) {
+        if (
+            this.state.roomState === RoomState.DRAWING &&
+            turn !== null &&
+            game !== null &&
+            turn.word !== null
+        ) {
             if (turn.drawerId === playerId || turn.hasGuessed(playerId)) {
                 return failure(RoomErrorCode.CHAT_FORBIDDEN);
             }
@@ -876,7 +891,13 @@ export class Room {
         return success(null);
     };
 
-    addStrokePoints = ({ playerId, points }: { playerId: string; points: DrawPoint[] }): RoomResult => {
+    addStrokePoints = ({
+        playerId,
+        points,
+    }: {
+        playerId: string;
+        points: DrawPoint[];
+    }): RoomResult => {
         const drawerTurnResult = this.getDrawerTurn(playerId);
 
         if (!drawerTurnResult.success) {

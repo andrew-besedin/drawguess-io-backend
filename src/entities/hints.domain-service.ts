@@ -1,7 +1,6 @@
 import { countWordLetters, getLetterPositions } from './word-mask.value';
 
-export const calculateHintsCount = (word: string): number =>
-    Math.floor(countWordLetters(word) / 3);
+export const calculateHintsCount = (word: string): number => Math.floor(countWordLetters(word) / 3);
 
 export const calculateHintTimes = ({
     drawingStartedAt,

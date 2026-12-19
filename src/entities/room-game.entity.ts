@@ -18,7 +18,12 @@ type RoomGameState = {
 export class RoomGame {
     private state: RoomGameState;
 
-    constructor(params: { id: string; categoryId: number; roundsTotal: number; startedAt: number }) {
+    constructor(params: {
+        id: string;
+        categoryId: number;
+        roundsTotal: number;
+        startedAt: number;
+    }) {
         this.state = {
             ...params,
             round: 0,

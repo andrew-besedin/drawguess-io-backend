@@ -171,11 +171,7 @@ class AuthService {
     ):
         | { success: true; data: Services.Params.RegisterDTO }
         | Services.Responses.RegisterErrorDTO => {
-        const emailSchema = z
-            .string()
-            .trim()
-            .toLowerCase()
-            .pipe(z.email().max(EMAIL_MAX_LENGTH));
+        const emailSchema = z.string().trim().toLowerCase().pipe(z.email().max(EMAIL_MAX_LENGTH));
 
         const displayNameSchema = z
             .string()
@@ -612,11 +608,7 @@ class AuthService {
     };
 
     private parseEmail = (email: string): string | null => {
-        const emailSchema = z
-            .string()
-            .trim()
-            .toLowerCase()
-            .pipe(z.email().max(EMAIL_MAX_LENGTH));
+        const emailSchema = z.string().trim().toLowerCase().pipe(z.email().max(EMAIL_MAX_LENGTH));
 
         const emailParseResult = emailSchema.safeParse(email);
 
@@ -647,7 +639,9 @@ class AuthService {
         return passwordParseResult.success ? passwordParseResult.data : null;
     };
 
-    logout = async ({ refreshToken }: Services.Params.LogoutDTO): Promise<Services.Responses.LogoutDTO> => {
+    logout = async ({
+        refreshToken,
+    }: Services.Params.LogoutDTO): Promise<Services.Responses.LogoutDTO> => {
         if (refreshToken === null) {
             return {
                 success: true,
@@ -930,7 +924,13 @@ class AuthService {
         };
     };
 
-    private suggestDisplayName = ({ name, email }: { name: string | null; email: string }): string => {
+    private suggestDisplayName = ({
+        name,
+        email,
+    }: {
+        name: string | null;
+        email: string;
+    }): string => {
         const sanitize = (value: string): string =>
             value
                 .replace(/[^\p{L}\p{N}_. -]/gu, '')
@@ -941,12 +941,12 @@ class AuthService {
 
         const candidates = [sanitize(name ?? ''), sanitize(email.split('@')[0] ?? '')];
 
-        return (
-            candidates.find((candidate) => this.parseDisplayName(candidate) !== null) ?? 'Игрок'
-        );
+        return candidates.find((candidate) => this.parseDisplayName(candidate) !== null) ?? 'Игрок';
     };
 
-    private signInUser = async (user: User): Promise<Services.Responses.AuthUserWithSessionData> => {
+    private signInUser = async (
+        user: User,
+    ): Promise<Services.Responses.AuthUserWithSessionData> => {
         const session = await this.createSession({
             user,
             familyId: generateId(),

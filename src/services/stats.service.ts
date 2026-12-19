@@ -102,9 +102,7 @@ class StatsService {
     getUserProfile = async ({
         displayName,
     }: Services.Params.GetUserProfileDTO): Promise<Services.Responses.GetUserProfileDTO> => {
-        const user = await this.userRepository.findOneByDisplayNameInsensitive(
-            displayName.trim(),
-        );
+        const user = await this.userRepository.findOneByDisplayNameInsensitive(displayName.trim());
 
         if (user === null) {
             return {
@@ -113,7 +111,8 @@ class StatsService {
             };
         }
 
-        const stats = (await this.statsRepository.findByUserId(user.id)) ?? UserStats.empty(user.id);
+        const stats =
+            (await this.statsRepository.findByUserId(user.id)) ?? UserStats.empty(user.id);
 
         return {
             success: true,

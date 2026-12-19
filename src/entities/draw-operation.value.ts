@@ -71,4 +71,6 @@ export const isPointOnCanvas = ([x, y]: DrawPoint): boolean =>
     y <= CANVAS_HEIGHT;
 
 export const arePointsValid = (points: DrawPoint[]): boolean =>
-    points.length > 0 && points.length <= MAX_POINTS_PER_DRAW_EVENT && points.every(isPointOnCanvas);
+    points.length > 0 &&
+    points.length <= MAX_POINTS_PER_DRAW_EVENT &&
+    points.every(isPointOnCanvas);

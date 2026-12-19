@@ -17,5 +17,4 @@ export enum RoomErrorCode {
 }
 
 export type RoomResult<T = null> =
-    | { success: true; data: T }
-    | { success: false; data: RoomErrorCode };
+    { success: true; data: T } | { success: false; data: RoomErrorCode };

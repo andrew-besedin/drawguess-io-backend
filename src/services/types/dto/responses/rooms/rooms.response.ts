@@ -12,8 +12,7 @@ export enum RoomsServiceErrorCode {
 export type RoomActionErrorCode = RoomErrorCode | RoomsServiceErrorCode;
 
 export type RoomActionDTO<T = null> =
-    | { success: true; data: T }
-    | { success: false; data: RoomActionErrorCode };
+    { success: true; data: T } | { success: false; data: RoomActionErrorCode };
 
 export type CreateRoomDTOData = {
     code: string;

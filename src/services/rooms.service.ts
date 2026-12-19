@@ -176,10 +176,10 @@ class RoomsService {
             case RoomEventType.ROOM_EMPTIED:
                 this.timers.cancelAll(roomCode);
                 this.roomRepository.delete(roomCode);
-                return;
+                break;
 
             default:
-                return;
+                break;
         }
     };
 

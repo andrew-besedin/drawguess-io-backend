@@ -29,7 +29,7 @@ const DICTIONARY_FILES: unknown[] = [
 
 const INSERT_BATCH_SIZE = 500;
 
-const normalizeWord =(word: string): string =>
+const normalizeWord = (word: string): string =>
     word.trim().replace(/\s+/g, ' ').toLowerCase().replaceAll('ё', 'е');
 
 export const seedDictionary = async (): Promise<void> => {

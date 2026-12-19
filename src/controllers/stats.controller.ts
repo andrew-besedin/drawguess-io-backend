@@ -7,7 +7,9 @@ import { LeaderboardSortBy } from '@/entities/user-stats.entity';
 import { assertNever } from '@/utils/assert-never';
 
 class StatsController {
-    private mapSortBy = (sortBy: LeaderboardSortBy): Controllers.Responses.GetLeaderboardDTOSortBy => {
+    private mapSortBy = (
+        sortBy: LeaderboardSortBy,
+    ): Controllers.Responses.GetLeaderboardDTOSortBy => {
         switch (sortBy) {
             case LeaderboardSortBy.SCORE:
                 return Controllers.Responses.GetLeaderboardDTOSortBy.SCORE;

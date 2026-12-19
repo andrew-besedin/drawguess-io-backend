@@ -5,11 +5,7 @@ import {
 } from '@/constants';
 import { authTokenHelper } from '@/helpers/auth-token.helper';
 import { guestTokenHelper } from '@/helpers/guest-token.helper';
-import {
-    PlayerIdentity,
-    buildGuestPlayerId,
-    buildUserPlayerId,
-} from '@/types/player-identity';
+import { PlayerIdentity, buildGuestPlayerId, buildUserPlayerId } from '@/types/player-identity';
 
 class IdentityHelper {
     readCookie = (cookies: Record<string, unknown>, name: string): string | null => {

@@ -56,6 +56,9 @@ services:
             POSTGRES_PASSWORD: ${PGPASSWORD}
             POSTGRES_DB: ${PGDATABASE}
 
+        ports:
+            - '127.0.0.1:${PG_EXTERNAL_PORT:-5434}:5432'
+
         volumes:
             - drawguess_postgres_data:/var/lib/postgresql/data
 

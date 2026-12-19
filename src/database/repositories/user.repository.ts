@@ -6,6 +6,7 @@ import {
 import { IUserRepository } from '@/services/types/interfaces/repositories/user.repository';
 import { User } from '@/entities/user.entity';
 import { UserSequelize } from '@/database/schemes/user.scheme';
+import { sequelize } from '@/database/sequelize';
 
 export class UserRepository implements IUserRepository {
     mapRowToEntity = (userRow: UserSequelize): User =>
@@ -28,6 +29,17 @@ export class UserRepository implements IUserRepository {
 
         const user = this.mapRowToEntity(userRow);
         return user;
+    };
+
+    findOneByDisplayNameInsensitive = async (displayName: string): Promise<User | null> => {
+        const userRow = await UserSequelize.findOne({
+            where: sequelize.where(
+                sequelize.fn('lower', sequelize.col('display_name')),
+                displayName.toLowerCase(),
+            ),
+        });
+
+        return userRow === null ? null : this.mapRowToEntity(userRow);
     };
 
     create = async (

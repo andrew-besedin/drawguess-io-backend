@@ -13,6 +13,7 @@ export enum UserUniqueConstraint {
 
 export interface IUserRepository {
     findOne(params: RepositoryFindMethodOptions): Promise<User | null>;
+    findOneByDisplayNameInsensitive(displayName: string): Promise<User | null>;
     create(values: Record<string, unknown>, params?: RepositoryCreateMethodOptions): Promise<User>;
     update(values: Record<string, unknown>, params: RepositoryUpdateMethodOptions): Promise<number>;
 }

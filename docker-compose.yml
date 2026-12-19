@@ -15,9 +15,33 @@ services:
             PGHOST: drawguess_postgres
             RABBITMQ_HOST: drawguess_rabbitmq
             PORT: 3000
+            TRUST_PROXY_DEPTH: 1
+
+        logging:
+            driver: json-file
+            options:
+                max-size: '50m'
+                max-file: '5'
+
+    drawguess_nginx:
+        image: nginx:1.27-alpine
+        container_name: drawguess_nginx
+        restart: unless-stopped
+
+        depends_on:
+            - drawguess_backend
+
+        environment:
+            FRONTEND_UPSTREAM: ${FRONTEND_UPSTREAM:-drawguess_frontend:3000}
+
+        extra_hosts:
+            - 'host.docker.internal:host-gateway'
+
+        volumes:
+            - ./nginx/templates:/etc/nginx/templates:ro
 
         ports:
-            - '127.0.0.1:${PORT:-3001}:3000'
+            - '127.0.0.1:${NGINX_PORT:-3000}:80'
 
         logging:
             driver: json-file

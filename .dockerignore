@@ -18,6 +18,7 @@ environment/files
 Dockerfile
 docker-compose*.yml
 .dockerignore
+nginx
 
 *.tsbuildinfo
 .eslintcache

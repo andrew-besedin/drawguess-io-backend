@@ -285,6 +285,11 @@ class AuthController {
 
         this.clearSessionCookies(res);
 
+        res.clearCookie(GUEST_TOKEN_COOKIE_NAME, {
+            ...this.baseCookieOptions(),
+            path: '/',
+        });
+
         res.status(200).send({
             success: true,
             result: null,

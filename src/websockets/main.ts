@@ -15,7 +15,13 @@ const FRONTEND_ORIGIN = new URL(config.FRONTEND_BASE_URL).origin;
 
 export const socketIOServer: AppSocketIOServer = new SocketIO.Server({
     allowRequest: (req, callback) => {
-        callback(null, req.headers.origin === FRONTEND_ORIGIN);
+        const { origin } = req.headers;
+        const fetchSite = req.headers['sec-fetch-site'];
+
+        const isAllowedOrigin =
+            origin === undefined ? fetchSite !== 'cross-site' : origin === FRONTEND_ORIGIN;
+
+        callback(null, isAllowedOrigin);
     },
 });
 
